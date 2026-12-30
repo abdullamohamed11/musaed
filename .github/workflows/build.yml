@@ -356,3 +356,19 @@ jobs:
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/icon.xml <<'END_OF_FILE'
           <vector xmlns:android="http://schemas.android.com/apk/re
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/icon.xml <<'END_OF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#0B7A75" android:pathData="M54,2a52,52 0,1 0,0.1 0z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M30,36h48a8,8 0,0 1,8 8v30a8,8 0,0 1,-8 8h-48a8,8 0,0 1,-8 -8v-30a8,8 0,0 1,8 -8z"/>
+              <path android:fillColor="#0E1A1D" android:pathData="M40,48a7,7 0,1 0,0.1 0zM68,48a7,7 0,1 0,0.1 0z"/>
+              <path android:fillColor="#35B8AE" android:pathData="M40,69h28v5h-28zM51,22h6v14h-6zM54,14a6,6 0,1 0,0.1 0z"/>
+          </vector>
+          END_OF_FILE
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: musaed-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
