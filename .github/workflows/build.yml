@@ -131,7 +131,6 @@ jobs:
                   scroll = new ScrollView(this);
                   scroll.addView(log);
                   box.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-
                   art = new WebView(this);
                   art.setVisibility(WebView.GONE);
                   box.addView(art, new LinearLayout.LayoutParams(-1, 600));
@@ -353,9 +352,6 @@ jobs:
               }
           }
           END_OF_FILE
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/icon.xml <<'END_OF_FILE'
-          <vector xmlns:android="http://schemas.android.com/apk/re
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/icon.xml <<'END_OF_FILE'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
