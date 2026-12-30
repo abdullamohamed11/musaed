@@ -13,6 +13,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: musaed-debug-key
       - name: Create project
         run: |
           cat > settings.gradle <<'END_OF_FILE'
@@ -34,12 +38,14 @@ jobs:
           mkdir -p app/src/main
           cat > app/src/main/AndroidManifest.xml <<'END_OF_FILE'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
               <queries>
                   <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
                   <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent>
                   <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
               </queries>
-              <application android:label="مساعدي" android:supportsRtl="true">
+              <application android:label="مساعدي" android:supportsRtl="true" android:icon="@drawable/icon">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
                   </activity>
@@ -51,47 +57,126 @@ jobs:
           package com.example.musaed;
 
           import android.app.Activity;
+          import android.app.AlertDialog;
           import android.content.Intent;
+          import android.content.SharedPreferences;
           import android.content.pm.PackageManager;
           import android.content.pm.ResolveInfo;
+          import android.graphics.Color;
+          import android.hardware.camera2.CameraCharacteristics;
+          import android.hardware.camera2.CameraManager;
+          import android.media.AudioManager;
           import android.net.Uri;
           import android.os.Bundle;
+          import android.provider.AlarmClock;
           import android.provider.MediaStore;
+          import android.provider.Settings;
           import android.speech.RecognizerIntent;
           import android.speech.tts.TextToSpeech;
+          import android.view.Gravity;
+          import android.webkit.WebView;
           import android.widget.*;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
           import java.util.ArrayList;
+          import java.util.Calendar;
           import java.util.Locale;
+          import java.util.Scanner;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
 
           public class MainActivity extends Activity {
               private TextView log;
+              private EditText input;
+              private ScrollView scroll;
+              private WebView art;
               private TextToSpeech tts;
+              private SharedPreferences prefs;
+              private final JSONArray history = new JSONArray();
+              private boolean busy;
+
+              private static final String[] MODELS = {"gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"};
               private static final String[][] ALIAS = {
                   {"يوتيوب","youtube"},{"واتساب","whatsapp"},{"واتس","whatsapp"},{"قوقل","google"},{"جوجل","google"},
                   {"كروم","chrome"},{"سناب","snapchat"},{"انستقرام","instagram"},{"تيك توك","tiktok"},
-                  {"الخرائط","maps"},{"الاعدادات","settings"},{"تويتر","x"}};
+                  {"الخرائط","maps"},{"الاعدادات","settings"},{"تويتر","x"},{"تلقرام","telegram"}};
+              private static final String SYSTEM =
+                  "انت مساعد ذكي داخل تطبيق اندرويد. رد بلهجة المستخدم وباختصار لان ردك يقرأ بالصوت. "
+                + "اجب فقط بكائن JSON: {\"say\":\"ردك\",\"action\":\"none\",\"value\":\"\",\"extra\":\"\"}. "
+                + "قيم action: none, open_app (value اسم التطبيق), call (value الرقم), whatsapp (value الرقم بالصيغة الدولية او فارغ, extra النص), "
+                + "sms (value الرقم, extra النص), alarm (value الوقت HH:MM بنظام 24, extra العنوان), timer (value عدد الثواني, extra العنوان), "
+                + "flashlight (value on او off), volume (value up او down او mute), search (value كلمات البحث), youtube (value كلمات البحث), "
+                + "maps (value المكان), url (value رابط https), settings (value wifi او bluetooth او general), camera, "
+                + "draw (value رسمة SVG كاملة مع viewBox). "
+                + "لا تعرف جهات الاتصال فاطلب الرقم اذا لزم. لا تدع انك نفذت شيئا خارج هذه القائمة.";
 
               @Override protected void onCreate(Bundle b) {
                   super.onCreate(b);
+                  prefs = getSharedPreferences("musaed", MODE_PRIVATE);
                   LinearLayout box = new LinearLayout(this);
                   box.setOrientation(LinearLayout.VERTICAL);
                   box.setPadding(32, 32, 32, 32);
+                  box.setBackgroundColor(Color.rgb(14, 26, 29));
                   box.setFitsSystemWindows(true);
+
+                  ImageView logo = new ImageView(this);
+                  logo.setImageResource(R.drawable.icon);
+                  box.addView(logo, new LinearLayout.LayoutParams(-1, 220));
+
                   log = new TextView(this);
                   log.setTextSize(18);
-                  log.setText("هلا! اضغط الزر وقل: افتح يوتيوب\n");
-                  ScrollView scroll = new ScrollView(this);
+                  log.setTextColor(Color.WHITE);
+                  scroll = new ScrollView(this);
                   scroll.addView(log);
                   box.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-                  Button talk = new Button(this);
-                  talk.setText("🎤 تكلم");
-                  talk.setOnClickListener(v -> listen());
-                  box.addView(talk);
+
+                  art = new WebView(this);
+                  art.setVisibility(WebView.GONE);
+                  box.addView(art, new LinearLayout.LayoutParams(-1, 600));
+
+                  input = new EditText(this);
+                  input.setHint("اكتب هنا");
+                  input.setTextColor(Color.WHITE);
+                  input.setHintTextColor(Color.GRAY);
+                  input.setGravity(Gravity.RIGHT);
+                  box.addView(input);
+
+                  LinearLayout row = new LinearLayout(this);
+                  row.addView(button("🎤 تكلم", () -> listen()), new LinearLayout.LayoutParams(0, -2, 2));
+                  row.addView(button("أرسل", () -> {
+                      String t = input.getText().toString().trim();
+                      input.setText("");
+                      if (!t.isEmpty()) handle(t);
+                  }), new LinearLayout.LayoutParams(0, -2, 1));
+                  row.addView(button("المفتاح", () -> askKey()), new LinearLayout.LayoutParams(0, -2, 1));
+                  box.addView(row);
                   setContentView(box);
+
                   tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) tts.setLanguage(new Locale("ar")); });
+                  line("هلا! اضغط 🎤 وتكلم.");
+                  if (prefs.getString("key", "").isEmpty()) line("للذكاء الاصطناعي اضغط «المفتاح» والصق مفتاح Gemini المجاني.");
+              }
+
+              private Button button(String text, Runnable r) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setOnClickListener(v -> r.run());
+                  return b;
+              }
+
+              private void askKey() {
+                  EditText e = new EditText(this);
+                  e.setSingleLine();
+                  e.setText(prefs.getString("key", ""));
+                  new AlertDialog.Builder(this).setTitle("مفتاح Gemini").setView(e)
+                      .setPositiveButton("حفظ", (d, w) -> prefs.edit().putString("key", e.getText().toString().trim()).apply())
+                      .setNegativeButton("إلغاء", null).show();
               }
 
               private void listen() {
+                  if (tts != null) tts.stop();
                   Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                   i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
                   i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA");
@@ -101,49 +186,165 @@ jobs:
               @Override protected void onActivityResult(int req, int res, Intent data) {
                   if (req != 1 || res != RESULT_OK || data == null) return;
                   ArrayList<String> words = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-                  if (words == null || words.isEmpty()) return;
-                  log.append("\nأنت: " + words.get(0) + "\n");
-                  run(words.get(0).trim());
+                  if (words != null && !words.isEmpty()) handle(words.get(0).trim());
               }
 
               private static String clean(String s) {
                   return s.toLowerCase().replace('أ','ا').replace('إ','ا').trim();
               }
 
-              private void run(String text) {
-                  String t = clean(text);
-                  if (t.startsWith("افتح ")) {
-                      String name = t.substring(5).trim();
-                      if (name.equals("الكاميرا")) { open(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), name); return; }
-                      String english = name;
-                      for (String[] a : ALIAS) if (a[0].equals(name)) english = a[1];
-                      Intent app = findApp(name, english);
-                      if (app != null) open(app, name); else say("ما لقيت تطبيق " + name);
-                  } else {
-                      open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(text))), "البحث");
+              private void handle(String text) {
+                  line("\nأنت: " + text);
+                  art.setVisibility(WebView.GONE);
+                  String t = clean(text).replaceFirst("^(افتح|فتح|شغل|شغّل)( لي)?( تطبيق| برنامج)? (ال(?=واتس|يوتيوب|سناب))?", "افتح ");
+                  // أوامر الفتح البسيطة تعمل بدون ذكاء ولا إنترنت
+                  if (t.startsWith("افتح ") && openApp(t.substring(5).trim())) return;
+                  String key = prefs.getString("key", "");
+                  if (key.isEmpty()) {
+                      say("أضف المفتاح عشان أفهم كل كلامك، وبحثت لك الآن.");
+                      web("https://www.google.com/search?q=" + Uri.encode(text));
+                      return;
+                  }
+                  if (busy) { say("لحظة، ما خلصت من طلبك السابق"); return; }
+                  busy = true;
+                  line("...");
+                  new Thread(() -> think(key, text)).start();
+              }
+
+              private void think(String key, String text) {
+                  String error = "تأكد من الإنترنت";
+                  try {
+                      JSONObject user = message("user", text);
+                      JSONArray contents = new JSONArray();
+                      for (int n = Math.max(0, history.length() - 10); n < history.length(); n++) contents.put(history.get(n));
+                      contents.put(user);
+                      String now = String.format(Locale.US, "%tF %<tR", Calendar.getInstance());
+                      JSONObject body = new JSONObject()
+                          .put("system_instruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", SYSTEM + " الوقت الان: " + now))))
+                          .put("contents", contents)
+                          .put("generationConfig", new JSONObject().put("responseMimeType", "application/json"));
+                      for (String model : MODELS) {
+                          HttpURLConnection c = (HttpURLConnection) new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent").openConnection();
+                          c.setConnectTimeout(15000);
+                          c.setReadTimeout(60000);
+                          c.setRequestMethod("POST");
+                          c.setRequestProperty("Content-Type", "application/json");
+                          c.setRequestProperty("x-goog-api-key", key);
+                          c.setDoOutput(true);
+                          try (OutputStream o = c.getOutputStream()) { o.write(body.toString().getBytes("UTF-8")); }
+                          int code = c.getResponseCode();
+                          if (code != 200) {
+                              error = "رمز الخطأ " + code + (code == 429 ? "، وصلت حد الاستخدام" : code == 400 || code == 403 ? "، تأكد من المفتاح" : "");
+                              continue;
+                          }
+                          String raw;
+                          try (InputStream in = c.getInputStream(); Scanner s = new Scanner(in, "UTF-8")) { raw = s.useDelimiter("\\A").next(); }
+                          String answer = new JSONObject(raw).getJSONArray("candidates").getJSONObject(0)
+                              .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
+                          JSONObject reply = new JSONObject(answer);
+                          history.put(user);
+                          history.put(message("model", answer));
+                          runOnUiThread(() -> { busy = false; act(reply); });
+                          return;
+                      }
+                  } catch (Exception e) {
+                      error = "تأكد من الإنترنت وحاول مرة ثانية";
+                  }
+                  String shown = error;
+                  runOnUiThread(() -> { busy = false; say("ما قدرت أرد. " + shown); });
+              }
+
+              private static JSONObject message(String role, String text) throws Exception {
+                  return new JSONObject().put("role", role).put("parts", new JSONArray().put(new JSONObject().put("text", text)));
+              }
+
+              private void act(JSONObject r) {
+                  String action = r.optString("action", "none");
+                  String value = r.optString("value");
+                  String extra = r.optString("extra");
+                  say(r.optString("say", "تم"));
+                  try {
+                      switch (action) {
+                          case "open_app": if (!openApp(clean(value))) say("ما لقيت تطبيق " + value); break;
+                          case "call": start(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(value)))); break;
+                          case "whatsapp": web("https://wa.me/" + value.replaceAll("[^0-9]", "") + "?text=" + Uri.encode(extra)); break;
+                          case "sms": start(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(value))).putExtra("sms_body", extra)); break;
+                          case "alarm": {
+                              String[] p = value.split(":");
+                              start(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, Integer.parseInt(p[0]))
+                                  .putExtra(AlarmClock.EXTRA_MINUTES, Integer.parseInt(p[1])).putExtra(AlarmClock.EXTRA_MESSAGE, extra));
+                              break;
+                          }
+                          case "timer": start(new Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, Integer.parseInt(value))
+                                  .putExtra(AlarmClock.EXTRA_MESSAGE, extra)); break;
+                          case "flashlight": torch(value.equals("on")); break;
+                          case "volume": {
+                              int dir = value.equals("up") ? AudioManager.ADJUST_RAISE : value.equals("down") ? AudioManager.ADJUST_LOWER : AudioManager.ADJUST_MUTE;
+                              ((AudioManager) getSystemService(AUDIO_SERVICE)).adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI);
+                              break;
+                          }
+                          case "search": web("https://www.google.com/search?q=" + Uri.encode(value)); break;
+                          case "youtube": web("https://www.youtube.com/results?search_query=" + Uri.encode(value)); break;
+                          case "maps": web("https://www.google.com/maps/search/?api=1&query=" + Uri.encode(value)); break;
+                          case "url": if (value.startsWith("https://")) web(value); break;
+                          case "settings": start(new Intent(value.equals("wifi") ? Settings.ACTION_WIFI_SETTINGS
+                                  : value.equals("bluetooth") ? Settings.ACTION_BLUETOOTH_SETTINGS : Settings.ACTION_SETTINGS)); break;
+                          case "camera": start(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)); break;
+                          case "draw":
+                              art.setVisibility(WebView.VISIBLE);
+                              art.loadDataWithBaseURL(null, "<style>svg{width:100%;height:100%}</style>" + value, "text/html", "UTF-8", null);
+                              break;
+                          default: break;
+                      }
+                  } catch (Exception e) {
+                      say("ما قدرت أنفذ الأمر");
                   }
               }
 
-              private Intent findApp(String name, String english) {
+              private void torch(boolean on) throws Exception {
+                  CameraManager m = (CameraManager) getSystemService(CAMERA_SERVICE);
+                  for (String id : m.getCameraIdList()) {
+                      Boolean flash = m.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                      if (flash != null && flash) { m.setTorchMode(id, on); return; }
+                  }
+              }
+
+              private boolean openApp(String name) {
+                  String english = name;
+                  for (String[] a : ALIAS) if (a[0].equals(name)) english = a[1];
                   PackageManager pm = getPackageManager();
                   Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
                   String partial = null;
+                  String found = null;
                   for (ResolveInfo r : pm.queryIntentActivities(main, 0)) {
                       String label = clean(r.loadLabel(pm).toString());
                       String pkg = r.activityInfo.packageName;
-                      if (label.equals(name) || label.equals(english)) return pm.getLaunchIntentForPackage(pkg);
-                      if (partial == null && (label.contains(name) || (english.length() > 2 && label.contains(english)))) partial = pkg;
+                      if (label.equals(name) || label.equals(english)) { found = pkg; break; }
+                      if (partial == null && name.length() > 2 && (label.contains(name) || (english.length() > 2 && label.contains(english)))) partial = pkg;
                   }
-                  return partial == null ? null : pm.getLaunchIntentForPackage(partial);
+                  if (found == null) found = partial;
+                  if (found == null) return false;
+                  Intent app = pm.getLaunchIntentForPackage(found);
+                  if (app == null) return false;
+                  say("أبشر، أفتح " + name);
+                  start(app);
+                  return true;
               }
 
-              private void open(Intent i, String name) {
-                  try { startActivity(i); say("فتحت " + name); } catch (Exception e) { say("ما قدرت أفتح " + name); }
+              private void web(String url) { start(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+
+              private void start(Intent i) {
+                  try { startActivity(i); } catch (Exception e) { say("ما قدرت أفتحه"); }
+              }
+
+              private void line(String s) {
+                  log.append(s + "\n");
+                  scroll.post(() -> scroll.fullScroll(ScrollView.FOCUS_DOWN));
               }
 
               private void say(String s) {
-                  log.append("المساعد: " + s + "\n");
-                  if (tts != null) tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "m");
+                  line("المساعد: " + s);
+                  if (tts != null) tts.speak(s, TextToSpeech.QUEUE_ADD, null, "m");
               }
 
               @Override protected void onDestroy() {
@@ -152,9 +353,6 @@ jobs:
               }
           }
           END_OF_FILE
-      - name: Build
-        run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: musaed-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/icon.xml <<'END_OF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/re
